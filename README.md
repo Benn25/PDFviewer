@@ -11,6 +11,8 @@ window with the page in it, and everything else in the right-click menu.
 - **Prints** with Ctrl+P, through the usual Windows print dialog (printer, pages, copies, Save as PDF).
 - **Selects text**: drag over it (or double-click a word), then Ctrl+C or right-click › Copy. The
   selection follows the text in reading order and keeps to the block it started in.
+- **Long documents**: a page scrubber along the right edge, shown as the mouse nears it. Drag its
+  handle through hundreds of pages, the view following frame by frame, or click the rail to jump.
 - **Zoom** with Ctrl+wheel or Ctrl+middle-drag, sharp at any level: zoomed far in, only the part in
   view is rendered at full resolution.
 - **Full-screen page mode**, fit width / fit page, single page / continuous, always on top.
@@ -43,6 +45,7 @@ The app isn't signed, so on first launch Windows may show "Windows protected you
 | ← → / PgUp PgDn | previous / next page |
 | ↑ ↓ / Space / wheel | scroll, and turn pages one by one |
 | Home / End | first / last page |
+| Mouse near the right edge | page scrubber: drag the handle (a bubble shows the page), or click the rail to jump |
 | A number, then Enter | go to that page |
 | Ctrl+wheel, Ctrl+middle-drag | zoom around the mouse (drag up: in, down: out) |
 | Middle-drag | move the page around |

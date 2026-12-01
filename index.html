@@ -97,6 +97,7 @@
       width: 20px;
       height: 20px;
       opacity: 0;
+      will-change: opacity; /* see the close button */
       fill: none;
       stroke-linecap: round;
       pointer-events: none;
@@ -108,6 +109,56 @@
     .corner.bottomleft { left: 0; bottom: 0; transform: scaleY(-1); }
     .corner.bottomright { right: 0; bottom: 0; transform: scale(-1); }
     body:not(.desktop) .corner, body.presenting .corner { display: none; }
+
+    /* Page scrubber, along the right edge: shown as the mouse nears it, or briefly while the pages
+       move (see "Scrubber"). The handle's place and size are set by the script, in % of the rail. */
+    #scrubber {
+      position: fixed;
+      z-index: 3;
+      top: 46px; /* under the close button */
+      bottom: 28px; /* above the bottom-right corner */
+      right: 6px; /* the edge itself resizes the window */
+      width: 16px;
+      opacity: 0;
+      will-change: opacity; /* see the close button */
+      transition: opacity 0.15s;
+      touch-action: none;
+    }
+    #scrubber[hidden] { display: none; }
+    #scrubber .rail, #scrubber .handle { position: absolute; left: 6px; width: 4px; border-radius: 4px; }
+    /* Mid-grey: seen on white pages and on the dark background alike, without shadows (see the close button) */
+    #scrubber .rail {
+      top: 0;
+      bottom: 0;
+      background: rgb(128 130 136 / 0.3);
+      opacity: 0;
+      will-change: opacity; /* see the close button */
+      transition: opacity 0.15s;
+    }
+    #scrubber .handle {
+      min-height: 32px;
+      background: rgb(128 130 136 / 0.9);
+      transition: left 0.12s, width 0.12s, background-color 0.12s;
+    }
+    #scrubber.wide .rail { opacity: 1; }
+    #scrubber.wide .handle { left: 4px; width: 8px; }
+    #scrubber.dragging .handle { background: var(--accent); }
+    #scrubber .bubble {
+      position: absolute;
+      right: 22px;
+      opacity: 0; /* not display: none, see the close button */
+      will-change: opacity;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgb(0 0 0 / 0.75);
+      color: #fff;
+      font-size: 13px;
+      white-space: nowrap;
+      transform: translateY(-50%);
+      pointer-events: none;
+    }
+    #scrubber.wide .bubble { opacity: 1; }
+    body.hide-cursor #scrubber { opacity: 0 !important; }
 
     /* Full-screen page mode */
     body.presenting #viewer { background: #000; }
@@ -134,7 +185,12 @@
     }
     #hud.show { opacity: 1; }
 
-    /* Close button: faded in by the script as the mouse nears the corner */
+    /* Close button: faded in by the script as the mouse nears the corner.
+       Speed, for all the overlays that fade in (this, the scrubber, the corner marks), each measured:
+        - a layer of their own (will-change), so fading them is the compositor's business alone;
+        - transparent rather than hidden (visibility, display), so they're drawn once, early;
+        - plain fills and text only, no shadows or borders: the browser engine compiles a GPU program
+          the first time it draws those, each launch, holding the screen 50-150 ms. */
     #close-btn {
       position: fixed;
       top: 10px;
@@ -148,16 +204,16 @@
       border: 0;
       border-radius: 50%;
       background: rgb(30 31 34 / 0.6);
-      box-shadow: 0 0 0 1px rgb(255 255 255 / 0.18), 0 1px 4px rgb(0 0 0 / 0.25);
       color: #fff;
       opacity: 0;
-      visibility: hidden;
+      will-change: opacity;
+      pointer-events: none; /* until it shows */
       transition: background-color 0.12s;
     }
     #close-btn:hover { background: #d9363e; }
     #close-btn svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
-    body:not(.desktop) #close-btn,
-    body.hide-cursor #close-btn { display: none; }
+    body:not(.desktop) #close-btn { display: none; }
+    body.hide-cursor #close-btn { opacity: 0 !important; pointer-events: none !important; }
 
     /* Right-click menu */
     #menu {
@@ -598,6 +654,7 @@
       for (const i of visible) paint(i);
       evict(visible);
       pump();
+      syncScrubber();
     }
 
     // Calls update() once renders held back by flipping, zooming or scrolling may start.
@@ -732,6 +789,7 @@
     function pump() {
       if (!doc || printing) return;
       pumpText();
+      if (!scrub && scrubbable() && still() && !needsFull(current)) prepareScrubber();
       if (job) {
         if (!job.cancelled && !stillWanted(job)) {
           job.cancelled = true;
@@ -902,11 +960,12 @@
         travel = i > current ? 1 : -1;
         lastFlip = performance.now();
         wake();
+        flashScrubber();
       }
       pages[current]?.el.classList.remove("current");
       current = i;
       pages[i].el.classList.add("current");
-      showHud(`${i + 1} / ${pages.length}`);
+      if (!scrub?.drag) showHud(`${i + 1} / ${pages.length}`); // dragging the scrubber, its bubble says it
     }
 
     function goTo(i, fromBottom = false) {
@@ -992,7 +1051,10 @@
         if (!doc) return;
         lastScroll = performance.now();
         if (ignoreScroll) ignoreScroll = false;
-        else if (view().mode === "continuous") setCurrent(pageAtScroll());
+        else {
+          if (view().mode === "continuous") setCurrent(pageAtScroll());
+          flashScrubber();
+        }
         update();
         wake();
       });
@@ -1598,6 +1660,182 @@
       }
     }
 
+    // ---- Scrubber ----
+    //
+    // Along the right edge, a handle that shows where the view is in the document: drag it to go
+    // anywhere, or press the rail to jump there; a bubble says which page. It fades in as the mouse
+    // nears the edge, and shows a moment while the pages move.
+    // Speed: it's made, transparent, once the first page is sharp and nothing moves, so it costs the
+    // startup nothing and is drawn before it's first shown (and plainly: see the close button's style).
+    // Dragging moves the view in the same frame, exactly as a scroll or a page key does, so pages show
+    // from the same caches (thumbnails at once, sharp once the handle rests), and the text layer waits
+    // for it to stop.
+    const SCRUB_REACH = 70; // px from the right edge where it starts to show
+    const SCRUB_HIT = 22; // px from the right edge where it's caught (the 6 px edge itself resizes the window)
+    const SCRUB_FLASH_MS = 900;
+    let scrub = null; // { el, handle, bubble, near, over, flash, drag }
+    let scrubFlashTimer;
+
+    const scrubbable = () => !!doc && pages.length > 1;
+
+    function prepareScrubber() {
+      scrub = makeScrubber();
+      syncScrubber();
+    }
+
+    // The view's place in the document, 0 to 1, and the handle's share of the rail: by pages in
+    // single-page mode, as a scroll bar otherwise.
+    function scrubPlace() {
+      if (view().mode === "single") return { f: current / (pages.length - 1), size: 1 / pages.length };
+      const max = viewer.scrollHeight - viewer.clientHeight;
+      return { f: max > 0 ? viewer.scrollTop / max : 0, size: viewer.clientHeight / viewer.scrollHeight };
+    }
+
+    function makeScrubber() {
+      const el = document.createElement("div");
+      el.id = "scrubber";
+      el.innerHTML = `<div class="rail"></div><div class="handle"></div><div class="bubble"></div>`;
+      const s = { el, handle: el.children[1], bubble: el.children[2], near: 0, over: false, flash: false, drag: null };
+      el.addEventListener("pointerenter", () => {
+        s.over = true;
+        showScrubber();
+      });
+      el.addEventListener("pointerleave", () => {
+        s.over = false;
+        showScrubber();
+      });
+      el.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || !scrubbable()) return;
+        e.preventDefault();
+        el.setPointerCapture(e.pointerId);
+        getSelection().removeAllRanges();
+        const g = railGeometry();
+        const onHandle = e.clientY >= g.handleTop && e.clientY <= g.handleTop + g.handleH;
+        // Caught by the handle, it keeps that hold; on the rail, the handle's middle comes to the mouse.
+        s.drag = { top: g.top, span: g.span, grab: onHandle ? e.clientY - g.handleTop : g.handleH / 2, size: scrubPlace().size, f: 0 };
+        scrubTo(e.clientY);
+      });
+      el.addEventListener("pointermove", (e) => (s.drag ? scrubTo(e.clientY) : hoverScrubber(e.clientY)));
+      const end = () => {
+        if (!s.drag) return;
+        s.drag = null;
+        syncScrubber();
+      };
+      el.addEventListener("pointerup", end);
+      el.addEventListener("pointercancel", end);
+      el.addEventListener("lostpointercapture", end);
+      // The wheel over it moves the pages, as over them.
+      el.addEventListener(
+        "wheel",
+        (e) => {
+          e.preventDefault();
+          if (!doc || e.ctrlKey) return;
+          const delta = e.deltaMode ? e.deltaY * (100 / 3) : e.deltaY;
+          if (view().mode === "single") step(Math.sign(delta), delta < 0);
+          else viewer.scrollBy(0, delta);
+        },
+        { passive: false }
+      );
+      document.body.append(el);
+      return s;
+    }
+
+    function railGeometry() {
+      const r = scrub.el.getBoundingClientRect();
+      const h = scrub.handle.getBoundingClientRect();
+      return { top: r.top, span: r.height - h.height, handleTop: h.top, handleH: h.height };
+    }
+
+    // Where the handle would put the view with its middle at y: its place, 0 to 1, and the page there.
+    function scrubTarget(f) {
+      const n = pages.length;
+      if (view().mode === "single") return Math.round(f * (n - 1));
+      const max = viewer.scrollHeight - viewer.clientHeight;
+      return f >= 1 && max > 0 ? n - 1 : pageAtLine(f * max + viewer.clientHeight / 3); // as pageAtScroll() will
+    }
+
+    function scrubTo(y) {
+      const d = scrub.drag;
+      d.f = d.span > 0 ? Math.min(1, Math.max(0, (y - d.grab - d.top) / d.span)) : 0;
+      if (view().mode === "single") {
+        const i = scrubTarget(d.f);
+        if (i !== current) jumpTo(i);
+        else syncScrubber();
+      } else {
+        // As a scroll would, but now rather than at the next frame.
+        scrollToY(d.f * (viewer.scrollHeight - viewer.clientHeight));
+        lastScroll = performance.now();
+        setCurrent(pageAtScroll());
+        update();
+        wake();
+      }
+    }
+
+    // Over the rail: the bubble, at the mouse, says where pressing there goes.
+    function hoverScrubber(y) {
+      const g = railGeometry();
+      const f = g.span > 0 ? Math.min(1, Math.max(0, (y - g.top - g.handleH / 2) / g.span)) : 0;
+      scrub.bubble.style.top = `${y - g.top}px`;
+      scrub.bubble.textContent = `${scrubTarget(f) + 1} / ${pages.length}`;
+    }
+
+    // The handle at the view's place (or, while dragged, at the mouse's), and the bubble with it.
+    function syncScrubber() {
+      if (!scrub) return;
+      scrub.el.hidden = !scrubbable();
+      if (scrub.el.hidden) return;
+      const { f, size } = scrub.drag ?? scrubPlace();
+      const h = `max(32px, ${(size * 100).toFixed(4)}%)`;
+      scrub.handle.style.height = h;
+      scrub.handle.style.top = `calc((100% - ${h}) * ${f.toFixed(6)})`;
+      if (scrub.drag) {
+        scrub.bubble.style.top = `calc((100% - ${h}) * ${f.toFixed(6)} + ${h} / 2)`;
+        scrub.bubble.textContent = `${current + 1} / ${pages.length}`;
+      }
+      showScrubber();
+    }
+
+    // Called on every mouse move: styles are touched only when they change.
+    function showScrubber() {
+      const s = scrub;
+      const opacity = s.drag ? 1 : Math.max(s.near, s.flash ? 0.75 : 0);
+      const look = `${!!s.drag || s.over} ${!!s.drag}`;
+      if (opacity !== s.opacity) s.el.style.opacity = s.opacity = opacity;
+      if (look !== s.look) {
+        s.look = look;
+        s.el.classList.toggle("wide", !!s.drag || s.over);
+        s.el.classList.toggle("dragging", !!s.drag);
+      }
+    }
+
+    // The pages moved: show it a moment (not in full-screen page mode, where it would distract).
+    function flashScrubber() {
+      if (presenting || !scrubbable()) return;
+      scrub ??= makeScrubber();
+      scrub.flash = true;
+      clearTimeout(scrubFlashTimer);
+      scrubFlashTimer = setTimeout(() => {
+        scrub.flash = false;
+        showScrubber();
+      }, SCRUB_FLASH_MS);
+    }
+
+    // The mouse nearing the right edge brings it in.
+    function nearScrubber(x) {
+      const distance = innerWidth - x;
+      if (!scrub) {
+        if (distance > SCRUB_REACH || !scrubbable()) return;
+        scrub = makeScrubber();
+        syncScrubber();
+      }
+      scrub.near = Math.min(1, Math.max(0, (SCRUB_REACH - distance) / (SCRUB_REACH - SCRUB_HIT)));
+      showScrubber();
+    }
+    document.addEventListener("pointermove", (e) => nearScrubber(e.clientX));
+    document.addEventListener("mouseout", (e) => {
+      if (!e.relatedTarget) nearScrubber(-1e4); // left the window
+    });
+
     // Desktop app: a close button that fades in as the mouse nears the top-right corner,
     // from a tenth of the screen's longest side away.
     const closeBtn = $("close-btn");
@@ -1606,7 +1844,7 @@
       const distance = Math.hypot(innerWidth - x, y);
       const opacity = Math.min(1, Math.max(0, (reach - distance) / (reach * 0.75)));
       closeBtn.style.opacity = opacity;
-      closeBtn.style.visibility = opacity > 0.02 ? "visible" : "hidden";
+      closeBtn.style.pointerEvents = opacity > 0.02 ? "auto" : "";
     }
     if (desktop) {
       closeBtn.addEventListener("click", () => desktop.close());

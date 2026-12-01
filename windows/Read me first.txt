@@ -36,6 +36,8 @@ There are no toolbars: everything is in the right-click menu.
   Left / Right, PgUp / PgDn . previous / next page
   Up / Down, Space, wheel ... scroll, and turn pages one by one
   Home / End ................ first / last page
+  Right edge ................ page scrubber, as the mouse nears it: drag the handle
+                              (a bubble shows the page), or click to jump there
   A number, then Enter ...... go to that page
   Ctrl+wheel ................ zoom, around the mouse
   Ctrl+middle-button drag ... zoom: drag up to zoom in, down to zoom out
