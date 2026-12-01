@@ -25,8 +25,11 @@ Using it
 --------
 There are no toolbars: everything is in the right-click menu.
 
-  Drag anywhere ............. move the window (drag its edges to resize)
-  Right-click ............... menu: Open, Print, Fit width / Fit page, Reset zoom,
+  Drag (not on text) ........ move the window
+  Drag an edge or corner .... resize the window (a mark shows at a corner as the
+                              mouse nears it)
+  Drag over text ............ select text (double-click: a word); Ctrl+C copies it
+  Right-click ............... menu: Copy, Open, Print, Fit width / Fit page, Reset zoom,
                               Single page / Continuous, Full screen,
                               Fit window to page, Always on top
   Top-right corner .......... a small X fades in as the mouse gets close: close
@@ -39,7 +42,8 @@ There are no toolbars: everything is in the right-click menu.
   Middle-button drag ........ move the page around (when zoomed in)
   Ctrl+plus / Ctrl+minus .... zoom in / out
   Ctrl+0 .................... back to the fit (no zoom)
-  F, Ctrl+L or double-click . full-screen page mode, and back (Esc leaves too)
+  F, Ctrl+L or double-click . full-screen page mode, and back (Esc leaves too);
+                              a double-click on text selects a word instead
   Z ......................... fit width <-> fit page
   C ......................... continuous <-> single page
   T ......................... always on top, on / off

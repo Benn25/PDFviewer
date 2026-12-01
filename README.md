@@ -9,6 +9,8 @@ window with the page in it, and everything else in the right-click menu.
 - **Opens at once**: the page is on screen about 0.2 s after the double-click. Windows' own PDF engine
   draws it while the viewer starts, and the viewer takes over unseen half a second later.
 - **Prints** with Ctrl+P, through the usual Windows print dialog (printer, pages, copies, Save as PDF).
+- **Selects text**: drag over it (or double-click a word), then Ctrl+C or right-click › Copy. The
+  selection follows the text in reading order and keeps to the block it started in.
 - **Zoom** with Ctrl+wheel or Ctrl+middle-drag, sharp at any level: zoomed far in, only the part in
   view is rendered at full resolution.
 - **Full-screen page mode**, fit width / fit page, single page / continuous, always on top.
@@ -33,7 +35,9 @@ The app isn't signed, so on first launch Windows may show "Windows protected you
 
 | | |
 |---|---|
-| Drag anywhere | move the window (drag its edges to resize) |
+| Drag anywhere but on text | move the window |
+| Drag an edge or a corner | resize the window (a mark shows at a corner as the mouse nears it) |
+| Drag over text, double-click a word | select text; Ctrl+C copies it |
 | Right-click | menu |
 | Mouse near the top-right corner | a close button fades in |
 | ← → / PgUp PgDn | previous / next page |
@@ -43,7 +47,7 @@ The app isn't signed, so on first launch Windows may show "Windows protected you
 | Ctrl+wheel, Ctrl+middle-drag | zoom around the mouse (drag up: in, down: out) |
 | Middle-drag | move the page around |
 | Ctrl+plus / Ctrl+minus / Ctrl+0 | zoom in / out / back to the fit |
-| F, Ctrl+L or double-click | full-screen page mode, and back (Esc leaves too) |
+| F, Ctrl+L or double-click (not on text) | full-screen page mode, and back (Esc leaves too) |
 | Z | fit width ⇄ fit page |
 | C | continuous ⇄ single page |
 | T | always on top |

@@ -28,10 +28,12 @@
     #viewer {
       position: absolute;
       inset: 0;
+      z-index: 0; /* everything in it stays under the bubble, the menu and the buttons */
       overflow: auto;
       scrollbar-width: none;
       outline: none;
     }
+    #viewer.forced-cursor * { cursor: inherit !important; } /* a resize or drag cursor, even over text */
     #pages {
       display: flex;
       flex-direction: column;
@@ -46,6 +48,66 @@
     body.single #pages { min-height: 100%; }
     body.single .page { margin-block: auto; }
     body.single .page:not(.current) { display: none; }
+
+    /* Text: pdf.js lays it out over the page image, invisible but selectable (see buildText()).
+       From pdf.js' own viewer, web/pdf_viewer.css. */
+    .textLayer {
+      position: absolute;
+      inset: 0;
+      z-index: 2; /* above a zoomed-in page's detail */
+      overflow: clip;
+      line-height: 1;
+      text-align: initial;
+      text-size-adjust: none;
+      forced-color-adjust: none;
+      transform-origin: 0 0;
+      caret-color: transparent;
+      user-select: text;
+    }
+    .textLayer :is(span, br) {
+      position: absolute;
+      color: transparent;
+      white-space: pre;
+      cursor: text;
+      transform-origin: 0% 0%;
+    }
+    .textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) { z-index: 1; }
+    .textLayer span.markedContent { top: 0; height: 0; }
+    .textLayer ::selection { background: rgb(61 123 240 / 0.35); }
+    .textLayer br::selection { background: transparent; }
+    /* Under the text; while selecting, it covers the page and follows the selection (see "Selecting text") */
+    .textLayer .endOfContent {
+      display: block;
+      position: absolute;
+      inset: 100% 0 0;
+      z-index: 0;
+      cursor: default;
+      user-select: none;
+    }
+    .textLayer.selecting .endOfContent { top: 0; }
+    .textLayer[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+    .textLayer[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+    .textLayer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+    .hiddenCanvasElement { display: none; } /* pdf.js measures text with it */
+
+    /* Window corners: a discreet mark fades in as the mouse nears one, to say it can be dragged */
+    .corner {
+      position: fixed;
+      z-index: 4;
+      width: 20px;
+      height: 20px;
+      opacity: 0;
+      fill: none;
+      stroke-linecap: round;
+      pointer-events: none;
+    }
+    .corner .shade { stroke: rgb(0 0 0 / 0.4); stroke-width: 4; }
+    .corner .line { stroke: rgb(255 255 255 / 0.95); stroke-width: 2; }
+    .corner.topleft { left: 0; top: 0; }
+    .corner.topright { right: 0; top: 0; transform: scaleX(-1); }
+    .corner.bottomleft { left: 0; bottom: 0; transform: scaleY(-1); }
+    .corner.bottomright { right: 0; bottom: 0; transform: scale(-1); }
+    body:not(.desktop) .corner, body.presenting .corner { display: none; }
 
     /* Full-screen page mode */
     body.presenting #viewer { background: #000; }
@@ -242,6 +304,7 @@
     const prefs = loadPrefs();
     desktop?.rememberView(prefs);
     let pdfjs = null;
+    let pdfLib = null; // pdf.js itself, once loaded
     let doc = null;
     let docName = "";
     let pages = []; // { page, w, h, el, scale, canvas, drawn }
@@ -335,7 +398,7 @@
       let cancelled = false;
       try {
         const pdf = await getPdfjs();
-        lib = pdf.lib;
+        lib = pdfLib = pdf.lib;
         const task = lib.getDocument({
           data: new Uint8Array(await data),
           cMapUrl: `${pdf.base}cmaps/`,
@@ -406,6 +469,7 @@
         p.scale = Math.max(s * zoom, 0.05);
         p.el.style.width = `${Math.floor(p.w * p.scale)}px`;
         p.el.style.height = `${Math.floor(p.h * p.scale)}px`;
+        p.el.style.setProperty("--scale-factor", p.scale); // the text layer's size follows it
       }
       document.body.classList.toggle("single", mode === "single");
     }
@@ -667,6 +731,7 @@
 
     function pump() {
       if (!doc || printing) return;
+      pumpText();
       if (job) {
         if (!job.cancelled && !stillWanted(job)) {
           job.cancelled = true;
@@ -759,6 +824,73 @@
       failed.clear();
       canvasPool.length = 0;
       lastFlip = lastZoom = lastScroll = -Infinity;
+      for (const i of [...texts.keys()]) dropText(i);
+    }
+
+    // ---- Text ----
+    //
+    // Each page in view gets pdf.js' text layer: the page's text, laid out exactly over the image,
+    // invisible but selectable. Made one page at a time, once the page on screen is sharp and nothing
+    // moves, so page changes and the first page never wait for it; kept for the pages around.
+
+    const TEXT_KEEP = 2; // text kept this many pages either side of the current one
+    const texts = new Map(); // page index -> { div, end, layer, done }
+    let textJob = null; // the text layer being made
+
+    function pumpText() {
+      const visible = visiblePages();
+      const selection = getSelection();
+      for (const [i, t] of texts) {
+        if (Math.abs(i - current) > TEXT_KEEP && !visible.includes(i) && !selection.containsNode(t.div, true)) dropText(i);
+      }
+      if (textJob || !still() || needsFull(current)) return;
+      const i = visible.find((i) => !texts.has(i));
+      if (i !== undefined) buildText(i);
+    }
+
+    async function buildText(i) {
+      const owner = doc;
+      const p = pages[i];
+      const div = document.createElement("div");
+      div.className = "textLayer";
+      const layer = new pdfLib.TextLayer({
+        // As pdf.js' viewer asks for it; the text is normalised (ligatures and so on) when copied.
+        textContentSource: p.page.streamTextContent({ includeMarkedContent: true, disableNormalization: true }),
+        container: div,
+        viewport: p.page.getViewport({ scale: p.scale }),
+      });
+      const t = { div, end: null, layer, done: false };
+      texts.set(i, t);
+      textJob = t;
+      try {
+        await layer.render();
+        if (texts.get(i) !== t) return;
+        t.end = document.createElement("div");
+        t.end.className = "endOfContent";
+        div.append(t.end);
+        p.el.append(div);
+      } catch (e) {
+        if (e?.name !== "AbortException" && owner === doc) console.error(e); // the page simply has no selectable text
+      } finally {
+        t.done = true;
+        if (textJob === t) textJob = null;
+        if (owner === doc) pump();
+      }
+    }
+
+    function dropText(i) {
+      const t = texts.get(i);
+      if (!t.done) t.layer.cancel();
+      t.div.remove();
+      texts.delete(i);
+    }
+
+    // The selected text, as it goes to the clipboard.
+    function selectedText() {
+      const s = getSelection();
+      if (s.isCollapsed) return "";
+      const text = s.toString().replaceAll("\0", "");
+      return pdfLib ? pdfLib.normalizeUnicode(text) : text;
     }
 
     // ---- Navigation ----
@@ -1077,6 +1209,7 @@
 
     function openMenu(x, y) {
       const items = [
+        ...(selectedText() ? [{ label: "Copy", key: "Ctrl+C", run: copySelection }, "-"] : []),
         { label: "Open…", key: "Ctrl+O", run: () => fileInput.click() },
         { label: "Print…", key: "Ctrl+P", disabled: !doc, run: print },
         "-",
@@ -1192,6 +1325,8 @@
         } else if (k === "l") {
           e.preventDefault(); // full screen, as in Acrobat Reader
           toggleFullscreen();
+        } else if (k === "c") {
+          if (selectedText()) showHud("Copied"); // the browser copies it, through the "copy" handler
         } else if (k === "w" && desktop) {
           e.preventDefault();
           desktop.close();
@@ -1291,8 +1426,92 @@
       { passive: false }
     );
 
-    // Double-click: full screen, and back.
-    viewer.addEventListener("dblclick", () => toggleFullscreen());
+    // ---- Selecting text ----
+    //
+    // The left button on text selects it (a double-click, a word); anywhere else it moves the window,
+    // and a double-click goes full screen.
+    const onText = (e) => !!e.target.closest?.(".textLayer span");
+    const selects = (e) => onText(e) && !(desktop && edgeAt(e.clientX, e.clientY)); // an edge resizes the window
+
+    // From pdf.js' own viewer (TextLayerBuilder): while selecting, a page's "end of content" covers it
+    // under the text and moves along with the selection's moving end, in the text's order. Dragging
+    // over empty space then extends the selection within the text block being selected, instead of
+    // jumping to the end of the page.
+    let pointerDown = false;
+    let prevRange = null;
+    function resetSelecting(t) {
+      if (!t.end) return;
+      t.div.append(t.end);
+      t.end.style.width = t.end.style.height = "";
+      t.div.classList.remove("selecting");
+    }
+    const resetAllSelecting = () => texts.forEach(resetSelecting);
+    document.addEventListener("pointerdown", (e) => {
+      pointerDown = true;
+      if (e.button === 0 && selects(e)) e.target.closest(".textLayer").classList.add("selecting");
+    });
+    document.addEventListener("pointerup", () => {
+      pointerDown = false;
+      resetAllSelecting();
+    });
+    addEventListener("blur", () => {
+      pointerDown = false;
+      resetAllSelecting();
+    });
+    document.addEventListener("keyup", () => {
+      if (!pointerDown) resetAllSelecting();
+    });
+    document.addEventListener("selectionchange", () => {
+      const selection = getSelection();
+      if (!selection.rangeCount) return resetAllSelecting();
+      const range = selection.getRangeAt(0);
+      for (const t of texts.values()) {
+        if (t.end && range.intersectsNode(t.div)) t.div.classList.add("selecting");
+        else resetSelecting(t);
+      }
+      const modifyStart = prevRange &&
+        (range.compareBoundaryPoints(Range.END_TO_END, prevRange) === 0 || range.compareBoundaryPoints(Range.START_TO_END, prevRange) === 0);
+      let anchor = modifyStart ? range.startContainer : range.endContainer;
+      if (anchor.nodeType === Node.TEXT_NODE) anchor = anchor.parentNode;
+      const layer = anchor.parentElement?.closest(".textLayer");
+      const t = layer && [...texts.values()].find((t) => t.div === layer);
+      if (t?.end) {
+        t.end.style.width = layer.style.width;
+        t.end.style.height = layer.style.height;
+        anchor.parentElement.insertBefore(t.end, modifyStart ? anchor : anchor.nextSibling);
+      }
+      prevRange = range.cloneRange();
+    });
+
+    document.addEventListener("copy", (e) => {
+      const text = selectedText();
+      if (!text) return;
+      e.clipboardData.setData("text/plain", text);
+      e.preventDefault();
+    });
+
+    function copySelection() {
+      if (document.execCommand("copy")) showHud("Copied");
+    }
+
+    // Pressing anywhere but on text starts no selection, and ends the one there was.
+    viewer.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || selects(e)) return;
+      e.preventDefault();
+      getSelection().removeAllRanges();
+      viewer.focus({ preventScroll: true });
+    });
+
+    // Double-click: full screen, and back (on text, it selects a word).
+    viewer.addEventListener("dblclick", (e) => {
+      if (!onText(e)) toggleFullscreen();
+    });
+
+    // A resize or drag cursor shows even over text, which has its own.
+    function setCursor(cursor) {
+      viewer.style.cursor = cursor;
+      viewer.classList.toggle("forced-cursor", !!cursor);
+    }
 
     // Middle button: drag to move the pages around; with Ctrl, drag up to zoom in, down to zoom out.
     let middle = null; // the drag in progress: where it started, with the zoom and scroll there
@@ -1300,7 +1519,7 @@
       if (e.button !== 1 || !doc) return;
       viewer.setPointerCapture(e.pointerId);
       middle = { zoom: e.ctrlKey, x: e.clientX, y: e.clientY, from: zoom, left: viewer.scrollLeft, top: viewer.scrollTop };
-      viewer.style.cursor = e.ctrlKey ? "zoom-in" : "grabbing";
+      setCursor(e.ctrlKey ? "zoom-in" : "grabbing");
     });
     viewer.addEventListener("pointermove", (e) => {
       if (!middle) return;
@@ -1314,7 +1533,7 @@
     const endMiddle = (e) => {
       if (!middle || e.buttons & 4) return;
       middle = null;
-      viewer.style.cursor = "";
+      setCursor("");
     };
     viewer.addEventListener("pointerup", endMiddle);
     viewer.addEventListener("pointercancel", endMiddle);
@@ -1322,26 +1541,30 @@
       if (e.button === 1) e.preventDefault(); // not the browser's autoscroll
     });
 
-    // Desktop app: drag anywhere with the left button to move the window, drag its edges to resize it.
-    // The move starts once the mouse has moved a little, so clicks and double-clicks still reach the page.
+    // Desktop app: drag anywhere but on text with the left button to move the window, drag its edges or
+    // corners to resize it. The move starts once the mouse has moved a little, so clicks and
+    // double-clicks still reach the page.
     const DRAG_START = 4; // px
-    const EDGE = 6;
+    const EDGE = 6; // the edges' width
+    const CORNER = 22; // the corners' size: bigger, easier to catch
     const EDGE_CURSORS = {
       left: "ew-resize", right: "ew-resize", top: "ns-resize", bottom: "ns-resize",
       topleft: "nwse-resize", bottomright: "nwse-resize", topright: "nesw-resize", bottomleft: "nesw-resize",
     };
     function edgeAt(x, y) {
       if (presenting) return "";
-      const v = y < EDGE ? "top" : y >= innerHeight - EDGE ? "bottom" : "";
-      const h = x < EDGE ? "left" : x >= innerWidth - EDGE ? "right" : "";
-      return v + h;
+      const near = (size) => [y < size ? "top" : y >= innerHeight - size ? "bottom" : "", x < size ? "left" : x >= innerWidth - size ? "right" : ""];
+      const [cv, ch] = near(CORNER);
+      if (cv && ch) return cv + ch;
+      const [v, h] = near(EDGE);
+      return v || h;
     }
     let press = null; // where the left button went down, until the move starts
     viewer.addEventListener("pointermove", (e) => {
       if (!desktop) return;
       if (!e.buttons) {
         press = null;
-        viewer.style.cursor = EDGE_CURSORS[edgeAt(e.clientX, e.clientY)] ?? "";
+        if (!middle) setCursor(EDGE_CURSORS[edgeAt(e.clientX, e.clientY)] ?? "");
       } else if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) >= DRAG_START) {
         press = null;
         desktop.drag(); // Windows' own move loop takes the mouse from here
@@ -1352,8 +1575,28 @@
       if (!desktop || e.button !== 0 || presenting) return;
       const edge = edgeAt(e.clientX, e.clientY);
       if (edge) desktop.resize(edge);
-      else press = { x: e.clientX, y: e.clientY };
+      else if (!onText(e)) press = { x: e.clientX, y: e.clientY };
     });
+
+    // Desktop app: as the mouse nears a corner, a discreet mark fades in there, following the
+    // window's rounded corner: it can be dragged.
+    const CORNER_REACH = 90; // px from the corner where the mark starts to show
+    const corners = ["topleft", "topright", "bottomleft", "bottomright"].map((name) => {
+      const el = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      el.setAttribute("class", `corner ${name}`);
+      el.setAttribute("viewBox", "0 0 20 20");
+      el.setAttribute("aria-hidden", "true");
+      const d = "M3 17V8a5 5 0 0 1 5-5h9"; // along the window's corner, 3 px in
+      el.innerHTML = `<path class="shade" d="${d}" /><path class="line" d="${d}" />`;
+      document.body.append(el);
+      return { el, right: name.endsWith("right"), bottom: name.startsWith("bottom") };
+    });
+    function fadeCorners(x, y) {
+      for (const c of corners) {
+        const distance = Math.hypot(x - (c.right ? innerWidth : 0), y - (c.bottom ? innerHeight : 0));
+        c.el.style.opacity = 0.75 * Math.min(1, Math.max(0, (CORNER_REACH - distance) / (CORNER_REACH - CORNER)));
+      }
+    }
 
     // Desktop app: a close button that fades in as the mouse nears the top-right corner,
     // from a tenth of the screen's longest side away.
@@ -1367,9 +1610,14 @@
     }
     if (desktop) {
       closeBtn.addEventListener("click", () => desktop.close());
-      document.addEventListener("pointermove", (e) => fadeClose(e.clientX, e.clientY));
+      document.addEventListener("pointermove", (e) => {
+        fadeClose(e.clientX, e.clientY);
+        fadeCorners(e.clientX, e.clientY);
+      });
       document.addEventListener("mouseout", (e) => {
-        if (!e.relatedTarget) fadeClose(-1e4, 1e4); // left the window
+        if (e.relatedTarget) return;
+        fadeClose(-1e4, 1e4); // left the window
+        fadeCorners(-1e4, -1e4);
       });
     }
 
