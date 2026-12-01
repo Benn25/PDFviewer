@@ -22,6 +22,10 @@ $dist = Join-Path $root 'dist'
 $out = Join-Path $dist 'PDF Viewer'
 $app = Join-Path $out 'app'
 $pdfjs = Join-Path $root 'node_modules\pdfjs-dist'
+# Zips through .NET itself: Expand-Archive and Compress-Archive fail in Windows PowerShell when it's
+# started from PowerShell 7 (as on GitHub's build machines), which hands it its own newer versions.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[AppContext]::SetSwitch('Switch.System.IO.Compression.ZipFile.UseBackslash', $false) # "a/b" in the zip, as zips should
 $sdkVersion = '1.0.4314.35'
 $version = (Get-Content -Raw (Join-Path $root 'package.json') | ConvertFrom-Json).version
 
@@ -30,12 +34,13 @@ if (-not (Test-Path $pdfjs)) { throw 'node_modules\pdfjs-dist is missing: run "n
 # The WebView2 SDK (two .NET libraries and the native loader), from NuGet, once.
 $sdk = Join-Path $PSScriptRoot "webview2\$sdkVersion"
 if (-not (Test-Path (Join-Path $sdk 'lib'))) {
+  if (Test-Path $sdk) { Remove-Item -LiteralPath $sdk -Recurse -Force } # what an interrupted download left
   New-Item -ItemType Directory -Force $sdk | Out-Null
   $pkg = Join-Path $sdk 'package.zip'
   Write-Host "Downloading the WebView2 SDK $sdkVersion from NuGet..."
   Invoke-WebRequest -UseBasicParsing -OutFile $pkg `
     "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$sdkVersion/microsoft.web.webview2.$sdkVersion.nupkg"
-  Expand-Archive -LiteralPath $pkg -DestinationPath $sdk -Force
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($pkg, $sdk)
   Remove-Item -LiteralPath $pkg
 }
 $core = Join-Path $sdk 'lib\net462\Microsoft.Web.WebView2.Core.dll'
@@ -90,7 +95,7 @@ Copy-Item -LiteralPath "$pdfjs\cmaps", "$pdfjs\standard_fonts" -Destination "$ap
 Copy-Item -LiteralPath "$pdfjs\LICENSE" -Destination "$app\pdfjs\LICENSE"
 
 $zip = Join-Path $dist "PDF Viewer $version.zip"
-Compress-Archive -Path $out -DestinationPath $zip
+[System.IO.Compression.ZipFile]::CreateFromDirectory($out, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $true) # with the folder in it
 
 $folderMB = (Get-ChildItem $out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ('Built PDF Viewer {0}: {1} ({2:N1} MB), zipped to {3} ({4:N1} MB)' -f $version, $out, $folderMB, $zip, ((Get-Item $zip).Length / 1MB))
